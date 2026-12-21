@@ -31,6 +31,18 @@ The store can shuffle cells and pack selected genes first on disk. Opening the s
 restores the original AnnData order for both axes. An index maps reads to the compressed
 counts, so there is only one copy of the counts. No store conversion is needed.
 
+## Observation graphs
+
+`anntile.write(adata, path)` preserves pairwise observation matrices in
+`adata.obsp`, such as neighbor distances and connectivities. Open stores
+expose them as `tiles.obsp` in the original cell order. Selecting cells
+selects both axes of each graph, including repeated cells. Gene-only views
+share the graphs. `tiles.to_anndata()` returns independent copies.
+
+Graphs live in host RAM even when counts are backed or on the GPU. Prefer
+sparse neighbor graphs because dense pairwise matrices grow quadratically
+with the number of cells. Changes made after opening a store stay in memory.
+
 ## Selecting cells and genes
 
 Index by position, name, slice, or boolean mask. A single index selects cells.
@@ -65,9 +77,14 @@ loader builds a Bitcomp representation for fast block decoding. Opening with
 `mode="gpu"` first keeps a separate copy of the Zstandard frames on the GPU
 for arbitrary access. Both allocations then occupy GPU memory.
 
-For analysis alongside training, use `anntile.open(path, mode="cpu")` to
-keep compressed frames in host RAM. Native CPU loaders borrow those frames.
-A GPU loader still builds its own representation on the device.
+For repeated CPU training or analysis, use `anntile.open(path, mode="cpu")`
+to keep compressed frames in host RAM. Native CPU loaders can borrow compatible
+frames. A GPU loader still builds its own representation on the device.
+
+To keep the store backed between training runs, open it with `mode="backed"`.
+A native CPU loader with `mode="cpu"` loads the chunks it needs into RAM for
+its own use. It leaves the original store backed. Use `tiles = tiles.to_memory()`
+if you want a CPU copy for later analysis.
 
 Pass all options after the store by keyword. The loader requires `batch_size=`.
 This example uses a store written with the default 32 cells per block.

@@ -48,7 +48,7 @@ def decode_store(path):
     return sp.coo_matrix((values, (rows, cols)), shape=(n_cells, n_genes)).toarray()
 
 def read_annotation(path, name):
-    """Return obs, var, uns, obsm, or varm of a store, read with anndata."""
+    """Return an annotation of a store, read with anndata."""
     return ad.io.read_elem(zarr.open_group(path, mode='r')[name])
 
 def backed(adata, tmp_path, name='source.h5ad'):
@@ -206,8 +206,8 @@ def test_counts_that_are_not_raw_counts_name_the_cell(tmp_path, value):
 def test_elements_that_are_not_stored_warn(tmp_path):
     adata = source_adata()
     adata.layers['counts'] = adata.X.copy()
-    adata.obsp['distances'] = sp.identity(N_CELLS, format='csr')
-    with pytest.warns(UserWarning, match='layers, obsp'):
+    adata.varp['distances'] = sp.identity(N_GENES, format='csr')
+    with pytest.warns(UserWarning, match='layers, varp'):
         anntile.write(adata, tmp_path / 's', **SMALL)
 
 def test_an_anndata_with_only_stored_elements_writes_without_warnings(tmp_path):
@@ -376,3 +376,21 @@ def test_backed_view_shuffle_budget(tmp_path):
         np.testing.assert_array_equal(result.X.toarray(), source.X[3:119, :1].toarray())
     finally:
         disk.file.close()
+
+@pytest.mark.parametrize('order', ['shuffle', 'file'])
+def test_obsp_round_trip(tmp_path, order):
+    adata = source_adata()
+    scores = np.arange(N_CELLS ** 2).reshape(N_CELLS, N_CELLS)
+    edges = sp.diags(np.arange(1, N_CELLS), 1, format='csr', dtype=np.float32)
+    adata.obsp['scores'] = scores
+    adata.obsp['edges'] = edges
+    path = tmp_path / 's'
+    anntile.write(adata, path, **(SMALL | dict(cell_order=order)))
+    cells = read_annotation(path, 'obs')[spec.POSITION_COLUMN].to_numpy()
+    stored = read_annotation(path, 'obsp')
+    np.testing.assert_array_equal(stored['scores'], scores[cells][:, cells])
+    for mode in ('backed', 'cpu'):
+        tiles = anntile.open(path, mode=mode)
+        np.testing.assert_array_equal(tiles.obsp['scores'], scores)
+        assert sp.issparse(tiles.obsp['edges'])
+        np.testing.assert_array_equal(tiles.obsp['edges'].toarray(), edges.toarray())

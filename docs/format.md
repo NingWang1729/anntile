@@ -1,4 +1,4 @@
-# The AnnTile store format, version 1.0
+# The AnnTile store format, version 1.1
 
 An AnnTile store holds one AnnData's raw count matrix X as tiles of a few cells by many genes, so that a read of
 some cells and some genes touches only the tiles that hold them. It is a Zarr v3 group, by convention in a directory
@@ -11,6 +11,7 @@ sample.anntile/
   zarr.json          the root group; its "anntile" attribute describes the store (below)
   obs/  var/  uns/   anndata's own encoding of obs, var, and uns
   obsm/  varm/       anndata's own encoding of obsm and varm (empty groups when the source has none)
+  obsp/              optional pairwise observation matrices in anndata encoding (added in 1.1)
   X/indices          uint8 local cell index of every stored entry
   X/data             uint16 count of every stored entry
   X/nnz              uint8 entries of each gene in each cell block
@@ -21,6 +22,8 @@ sample.anntile/
 
 Cells and genes are stored in an order chosen at write time. Every element of the store uses that order: row r of
 obs, obsm, and X is the same stored cell, and row k of var and varm and column k of X are the same stored gene.
+Both axes of each obsp matrix follow the stored cell order. For example, if the stored cells are C, A, B,
+entry (0, 1) describes C and A. A missing obsp group means an empty mapping, including for 1.0 stores.
 
 obs and var each have an int64 column `anntile_position`: the cell's or gene's row in the AnnData the store was
 written from. Sorting by it restores the source order. The cell order is usually a random shuffle, so that any 32
@@ -31,7 +34,7 @@ variable genes, by rank) first, so that the top n genes are always the first n s
 
 | Key | Meaning |
 |---|---|
-| `format_version` | `[major, minor]`, here `[1, 0]`. A reader reads every minor version of its major version; a newer minor version only adds entries that older readers ignore. |
+| `format_version` | `[major, minor]`, here `[1, 1]`. A reader reads every minor version of its major version; a newer minor version only adds entries that older readers ignore. |
 | `shape` | `[cells, genes]` of X, both positive integers. |
 | `encoding`, `align`, `compressor` | `"csc"`, `"block"`, and `"zstd3"`: the tile layout below, the only one in format version 1. |
 | `cell_block` | C, the cells of a tile (1 to 255). |
@@ -83,7 +86,7 @@ The padding follows the block's last tile; that tile's own length is the sum of 
 Every array has fill value 0. A chunk that holds only zeros may be missing: its shard index entry is then
 (2^64 - 1, 2^64 - 1), and a shard file that holds no chunks may be missing altogether. The shards of the streams
 hold a fixed number of chunks, given by the array's `zarr.json`; they are not
-aligned with the cell shards of `X/nnz`. `X/tile_offsets`, obs, var, uns, obsm, and varm use Zarr's and anndata's
+aligned with the cell shards of `X/nnz`. `X/tile_offsets`, obs, var, uns, obsm, obsp, and varm use Zarr's and anndata's
 default codecs and are meant to be read through a Zarr library; only the three sharded arrays have a pinned byte
 layout.
 

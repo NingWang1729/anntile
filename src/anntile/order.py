@@ -28,6 +28,15 @@ def rows_of(value, rows):
     """Return these rows of an array or data frame, in this order."""
     return value.iloc[rows] if hasattr(value, 'iloc') else value[rows]
 
+def select_obsp(graphs, cells):
+    """Keep both endpoints of each edge in the requested cell order, including repeats."""
+    if cells is None:
+        return graphs
+    # Paired indices would pick only the diagonal. The outer index selects a
+    # square submatrix without densifying sparse graphs.
+    index = np.ix_(cells, cells)
+    return {key: graph[index] for key, graph in graphs.items()}
+
 def selector_array(values, name, error=ValueError):
     """Reject mixed Python sequences before NumPy turns booleans into positions or positions into names."""
     array = np.asarray(values)
