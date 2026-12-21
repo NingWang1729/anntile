@@ -18,4 +18,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 from importlib.metadata import version
 
+from anntile.store import AnnTile, open
+from anntile.writer import write
+
 __version__ = version("anntile")
