@@ -1,6 +1,8 @@
+# pyproject.toml configures the build: scikit-build-core runs CMakeLists.txt to build the native library and packs
+# it with the Python sources
 [build-system]
-requires = ["setuptools>=77"]
-build-backend = "setuptools.build_meta"
+requires = ["scikit-build-core>=0.11"]
+build-backend = "scikit_build_core.build"
 
 [project]
 name = "anntile"
@@ -55,5 +57,21 @@ torch = [
 # h5py writes the backed .h5ad files some tests read; packaging evaluates the extras' markers
 test = ["pytest", "h5py", "packaging"]
 
-[tool.setuptools.packages.find]
-where = ["src"]
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+cmake.version = ">=3.26"
+wheel.packages = ["src/anntile"]
+# The native library links no Python, so one wheel serves every Python 3 version
+wheel.py-api = "py3"
+sdist.include = ["csrc", "CMakeLists.txt"]
+
+[tool.scikit-build.cmake.define]
+# ANNTILE_NATIVE=OFF in the environment builds a pure-Python package (see CMakeLists.txt)
+ANNTILE_NATIVE = {env = "ANNTILE_NATIVE", default = "ON"}
+# ANNTILE_CUDA=ON or OFF in the environment requires or skips the CUDA device ring (default AUTO, see CMakeLists.txt)
+ANNTILE_CUDA = {env = "ANNTILE_CUDA", default = "AUTO"}
+
+# Without the native library the wheel holds no compiled code and installs on any platform
+[[tool.scikit-build.overrides]]
+if.env.ANNTILE_NATIVE = "OFF"
+wheel.platlib = false
