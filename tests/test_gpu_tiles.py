@@ -173,12 +173,20 @@ def test_a_block_too_long_for_one_bitcomp_chunk_raises_at_open(tmp_path):
         GpuTiles([open_gpu_store(matrix, 66_000)], 66_000, 'cuda', threads=2)
     GpuTiles([open_gpu_store(matrix, 32_000)], 32_000, 'cuda', threads=2).close()  # A shorter prefix fits
 
-def test_damaged_per_gene_counts_raise_at_open(tmp_path):
+def test_short_complete_tile_cannot_shift_the_next_gene(tmp_path):
+    write_small(tmp_path / 's')
+    nnz = zarr.open_array(tmp_path / 's' / 'X' / 'nnz', mode='r+')
+    nnz[0, :16] = 0
+    with pytest.raises(ValueError, match='fewer entries'):
+        GpuTiles([open_gpu_store(anntile.open(tmp_path / 's').X._matrix, 37)], 37, 'cuda', threads=2)
+
+@pytest.mark.parametrize('prefix', [10, 16, 37])
+def test_damaged_per_gene_counts_raise_at_open(tmp_path, prefix):
     matrix = write_small(tmp_path / 's')
     nnz = zarr.open_array(tmp_path / 's' / 'X' / 'nnz', mode='r+')
     nnz[0, 0] = 200  # More entries than cell block 0's first tile holds
     with pytest.raises(ValueError, match='count more entries than its tile holds'):
-        GpuTiles([open_gpu_store(anntile.open(tmp_path / 's').X._matrix, 10)], 10, 'cuda', threads=2)
+        GpuTiles([open_gpu_store(anntile.open(tmp_path / 's').X._matrix, prefix)], prefix, 'cuda', threads=2)
 
 @pytest.mark.parametrize('change, match', [
     (dict(n_genes=0), 'n_genes must be 1 to'),

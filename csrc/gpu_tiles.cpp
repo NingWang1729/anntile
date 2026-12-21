@@ -114,26 +114,34 @@ void GpuTiles::read_nnz_rows() {
 }
 
 void GpuTiles::size_blocks() {
-  // A panel packs the runs of its selected genes. For a prefix, use the tile offset
-  // for complete tiles and sum the counts of the remaining genes. This excludes
-  // padding even when the prefix reaches the end of the block.
+  // Scatter finds each gene by summing counts in output order. For a prefix,
+  // those sums must land exactly on every internal tile boundary. Otherwise
+  // one damaged tile shifts all later genes or takes scatter past the row.
   lengths_.resize(blocks_.size());
   int64_t longest = 0;
   for (size_t i = 0; i < blocks_.size(); ++i) {
     const Block &blk = blocks_[i];
     const StoreIndex &st = *blk.store;
-    const int64_t j = std::min(n_genes_ / st.G_, st.n_gene_blocks_ - 1);
     const uint8_t *nnz = nnz_rows_.data() + i * n_genes_;
     if (!st.panel.empty()) {
       lengths_[i] = std::accumulate(nnz, nnz + n_genes_, int64_t{0});
       longest = std::max(longest, lengths_[i]);
       continue;
     }
-    const int64_t in_tile = std::accumulate(nnz + j * st.G_, nnz + n_genes_, int64_t{0});
-    if (st.offset(blk.local, j) + in_tile > st.offset(blk.local, j + 1))
-      throw damaged_store("the per-gene counts of cell block " + std::to_string(blk.local) + ", gene block " +
-                          std::to_string(j) + " count more entries than its tile holds");
-    lengths_[i] = st.offset(blk.local, j) - blk.first + in_tile;
+    int64_t length = 0;
+    for (int64_t first = 0; first < n_genes_; first += st.G_) {
+      const int64_t j = first / st.G_;
+      const int64_t end = std::min(first + st.G_, n_genes_);
+      const int64_t entries = std::accumulate(nnz + first, nnz + end, int64_t{0});
+      const int64_t span = st.offset(blk.local, j + 1) - st.offset(blk.local, j);
+      // A partial prefix omits genes. The final physical tile can also contain padding.
+      if (entries > span || (entries < span && end == first + st.G_ && j + 1 < st.n_gene_blocks_))
+        throw damaged_store("the per-gene counts of cell block " + std::to_string(blk.local) + ", gene block " +
+                            std::to_string(j) + (entries > span ? " count more entries" : " count fewer entries") +
+                            " than its tile holds");
+      length += entries;
+    }
+    lengths_[i] = length;
     longest = std::max(longest, lengths_[i]);
   }
 
