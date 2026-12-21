@@ -261,6 +261,34 @@ class AnnTile:
         result.mode = mode
         return result
 
+    @staticmethod
+    def inference_loader_for_stores(stores, *, batch_size, genes, covariates, mode, device):
+        """Return a joined loader for one or more full stores, or None for indexed reads.
+
+        All stores must use the same cell block width and batch_size must be a multiple of it.
+
+        Supply shared gene names when columns differ and one covariate matrix per store, or None.
+        """
+        if not stores:
+            raise ValueError("provide at least one store")
+        if not all(isinstance(store, AnnTile) for store in stores):
+            return None
+        width = stores[0].X._matrix.cell_block
+        if batch_size % width or any(t._cell_view or t.X._matrix.cell_block != width for t in stores):
+            return None
+        import torch
+
+        from anntile._backends import BackendUnavailable
+        from anntile.loader import AnnTileLoader
+
+        if mode == 'gpu' and torch.device(device).type != 'cuda':
+            return None
+        try:
+            return AnnTileLoader(stores, batch_size=batch_size, genes=genes, covariates=covariates,
+                                 mode=mode, device=device, output='joined')
+        except BackendUnavailable:
+            return None
+
     def block_size(self, *, shuffle):
         """Return cells per block when blocks support this sampling order, otherwise None."""
         if self._cell_view:

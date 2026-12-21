@@ -36,6 +36,7 @@ You should have received a copy of the GNU Lesser General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
 
+from contextlib import closing
 import warnings
 
 import numpy as np
@@ -143,6 +144,7 @@ class AnnTileLoader:
         self.blocks_per_batch = self.batch_size // self.cell_block
         self._batches = None
         self._epoch, self._generation, self._closed = 0, 0, False
+        self._mapping = False
         try:
             if prefetch_factor is not None and self.backend == 'python':
                 warnings.warn("prefetch_factor has no effect with backend='python': each batch is made when taken",
@@ -190,6 +192,8 @@ class AnnTileLoader:
     def _begin_iteration(self):
         if self._closed:
             raise RuntimeError("the loader is closed")
+        if self._mapping:
+            raise RuntimeError("cannot reuse a loader while mapping predictions")
         self._stop_epoch()
         self._generation += 1
 
@@ -210,6 +214,60 @@ class AnnTileLoader:
         self._epoch += 1
         return _Epoch(self, self._generation)
 
+    def _indexed_batches(self):
+        """Read full physical batches with their global source positions."""
+        if self.shuffle or self.drop_last:
+            raise ValueError("map_batches requires shuffle=False and drop_last=False")
+        self._begin_iteration()
+        dataset = self._dataset
+        try:
+            dataset._prepare_blocks()
+        except BaseException:
+            self.close()
+            raise
+        self._mapping = True
+        try:
+            batches = self._ordered_batches(self._ordered_pieces())
+            for rows, batch in zip(dataset._source_indices(self.batch_size), batches, strict=True):
+                yield rows, self._blocks.batch(batch)
+        finally:
+            self._mapping = False
+            self._blocks.stop()
+
+    @torch.no_grad()
+    def map_batches(self, predict, *, out=None):
+        """Return independent per-cell predictions in source order without retaining batches.
+
+        Use shuffle=False and drop_last=False. The callback receives counts and
+        covariates as two arguments for tuple output or one joined tensor or
+        dictionary otherwise. Return a NumPy array or torch tensor with one row
+        per cell and consistent dimensions, dtype, and device across batches.
+        Supply a matching writable out array or tensor to fill it in place.
+        A failed prediction can leave earlier rows of out populated.
+        """
+        with closing(self._indexed_batches()) as batches:
+            for rows, batch in batches:
+                values = predict(*batch) if self.output == 'tuple' else predict(batch)
+                if not isinstance(values, (np.ndarray, torch.Tensor)):
+                    raise TypeError("predict must return a NumPy array or torch tensor")
+                if not values.ndim or len(values) != len(rows):
+                    raise ValueError("prediction shape must have one row per cell")
+                shape = (self._n_cells, *values.shape[1:])
+                if out is None:
+                    out = values.new_empty(shape) if torch.is_tensor(values) else np.empty(shape, dtype=values.dtype)
+                if torch.is_tensor(out) != torch.is_tensor(values):
+                    raise TypeError("prediction type changed between batches")
+                if out.shape != shape or out.dtype != values.dtype:
+                    raise ValueError("prediction shape or dtype changed between batches")
+                if torch.is_tensor(out):
+                    if out.device != values.device:
+                        raise ValueError("prediction device changed between batches")
+                    rows = torch.as_tensor(rows, device=out.device)
+                out[rows] = values
+        if out is None:
+            raise ValueError("cannot infer the output shape for an empty dataset")
+        return out
+
     def __enter__(self):
         return self
 
@@ -220,6 +278,8 @@ class AnnTileLoader:
         """Stop this epoch, free the ring, and release the dataset."""
         if self._closed:
             return
+        if self._mapping:
+            raise RuntimeError("cannot close a loader while mapping predictions")
         self._closed = True
         try:
             self._stop_epoch()

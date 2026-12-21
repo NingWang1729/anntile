@@ -989,6 +989,24 @@ def test_paths_skip_resident_preload(stores, monkeypatch):
     with anntile.AnnTileDataset(stores[0], mode='cpu', device='cpu') as dataset:
         assert all(t.isbacked for t in dataset._tiles)
 
+@pytest.mark.parametrize('panel', [False, True])
+def test_native_cpu_borrows_resident_counts(tmp_path, panel):
+    path = tmp_path / 'training'
+    data = source_adata()
+    anntile.write(data, path, **SMALL)
+    tile = anntile.open(path, mode='backed')
+    if panel:
+        tile = tile[:, [36, 0]]
+        data = data[:, [36, 0]]
+    resident = tile.to_memory()
+    path.rename(tmp_path / 'moved')
+    with anntile.AnnTileLoader(resident, batch_size=2 * C, mode='cpu', device='cpu',
+                               output='joined', backend='native') as loader:
+        assert loader._memory_bytes()['data'] == 0
+        for _ in range(2):
+            np.testing.assert_array_equal(loader.map_batches(lambda x: x).numpy(), data.X.toarray())
+    np.testing.assert_array_equal(resident.X.toarray(), data.X.toarray())
+
 def test_reusable_dataset_snapshots_shuffled_covariates(tmp_path):
     path = tmp_path / 's'
     anntile.write(source_adata(), path, **(SMALL | dict(cell_order='shuffle', seed=8)))
