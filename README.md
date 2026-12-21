@@ -257,3 +257,55 @@ anntile is free software, licensed under the GNU Lesser General Public License, 
 later version (LGPL-3.0-or-later). The LGPL builds on the GNU General Public License, version 3; [LICENSE](LICENSE)
 holds both texts. The Linux wheels include the zstd library under its BSD licence and NVIDIA's CUDA runtime under
 NVIDIA's licence. Both licences ship in the wheel next to the native libraries.
+
+## Developer reference for custom loaders and model integrations
+
+Use these methods to coordinate several readers or place predictions in source order.
+
+### Selecting rows for prediction
+
+`tiles.X.preferred_read_order(rows)` returns a permutation of request positions.
+Read `rows[order]` in batches and place each prediction at its corresponding
+position in `order`. Repeated requests occupy separate positions. Skip reordering
+when the computation depends on input order.
+
+For full inputs, `AnnTile.inference_loader_for_stores` accepts one or more
+stores, the model's gene names, encoded covariates, batch size, storage mode,
+and output device. It returns a context manager or `None` when indexed reads
+are needed. The caller owns the prediction function.
+
+### Restoring results to source order
+
+For independent per-cell calculations, `map_batches` places predictions directly
+into one result in source order. The loader can read whole blocks even when the
+store was shuffled during writing.
+
+```python
+with anntile.AnnTileLoader(tiles, mode='backed', device='cpu', batch_size=512) as loader:
+    totals = loader.map_batches(lambda counts, covariates: counts.sum(dim=1))
+```
+
+Use the defaults `shuffle=False` and `drop_last=False`. The callback runs without
+gradients and returns a NumPy array or torch tensor with one row per cell.
+The loader infers the result shape, dtype, and device from the first prediction.
+With `output='joined'` or `output='dict'`, the callback takes a single batch.
+
+Use ordinary iteration when results depend on batch membership or processing order.
+Finish mapping before iterating over the same loader again or closing it.
+
+### Reading a planned block order
+
+Use `tiles.block_size(shuffle=True)` to ask whether the reader can shuffle whole blocks.
+It returns a width for randomly packed stores and their gene-only views. It returns
+`None` for cell subsets or potentially correlated orders. With `shuffle=False`, a
+width means that sequential blocks already follow public row order. Otherwise,
+unshuffled loading uses indexed reads to restore that order.
+
+For a single store, use `dataset.iter_blocks([2, 0, 1], blocks_per_read=2)` to read
+three physical blocks in that order. Block IDs are zero-based and must be distinct.
+Each result holds counts and optional covariates for one block, including only real
+cells in a short final block. You can keep these tensors after advancing the iterator.
+Pass `output='joined'` to receive one owned tensor per block with covariates after counts.
+The read width controls prefetch grouping, independent of training batch size.
+Exhaust the iterator or call its `close()` method before reusing the dataset.
+For arbitrary cell indices or repeats, use `tiles.X.read()`.

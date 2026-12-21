@@ -19,13 +19,14 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import os
 import threading
+from contextlib import closing
 import warnings
 
 import numpy as np
 import torch
 
 from anntile import _backends
-from anntile._blocks import warn_if_gpu_short
+from anntile._blocks import BlockReader, OUTPUTS, warn_if_gpu_short
 from anntile.store import AnnTile, _positions, open as open_store
 
 DEFAULT_THREADS = 8  # cpu and backed modes: native reader threads
@@ -146,6 +147,95 @@ class AnnTileDataset:
             self._covariates = self._tails = self._columns = self._logical_reads = None
         finally:
             self._lock.release()
+
+    def _prepare_blocks(self):
+        """Build the block cache only when source-order reads cannot serve the request."""
+        if self._deferred is not None:
+            self._load_blocks(*self._deferred)
+            self._deferred = None
+
+    def _source_indices(self, batch_size):
+        """Map consecutive physical batches to positions across the input stores."""
+        # map_batches reads cells in physical order. Each number yielded here is the
+        # destination for the prediction at that position in the batch. Build only
+        # one batch of destinations at a time, even when a store has millions of rows.
+        stores = iter(self._tiles)
+        tile = next(stores)
+        # offset counts all rows in preceding stores. local counts physical rows
+        # already consumed in the current store. Both persist across batch boundaries.
+        offset = local = 0
+        for start in range(0, len(self), batch_size):
+            # A batch may cross several stores. Map just its rows to global source positions.
+            rows = np.empty(min(batch_size, len(self) - start), dtype=np.int64)
+            used = 0
+            while used < len(rows):
+                if local == len(tile):
+                    offset += local
+                    tile = next(stores)
+                    local = 0
+                    continue
+                # Fill as much of this batch as the current store can supply. For stores
+                # of sizes 3 and 5, a batch of 4 ends with the second store's first
+                # physical row. If that row maps to local source row 2, write it at 3 + 2.
+                take = min(len(tile) - local, len(rows) - used)
+                # dest is a view into rows. Fill it with store-local source positions
+                # (identity for unshuffled storage), then shift into the combined output.
+                dest = rows[used:used + take]
+                if tile._source_rows is None:
+                    dest[:] = np.arange(local, local + take)
+                else:
+                    dest[:] = tile._source_rows[local:local + take]
+                dest += offset
+                local += take
+                used += take
+            yield rows
+
+    def iter_blocks(self, block_ids, *, blocks_per_read, output='tuple'):
+        """Yield owned blocks in the requested order. The default gives (counts, covariates).
+        Use output='joined' to keep covariates as the last columns.
+        Blocks from one read can share an allocation. Holding one keeps that read alive.
+
+        Pass distinct zero-based block IDs for one store. The last block may be
+        short. Exhaust the iterator or close it before reusing the dataset.
+        """
+        if self._closed:
+            raise RuntimeError("the dataset is closed")
+        if len(self._tiles) != 1:
+            raise ValueError("block IDs require a single store")
+        ids = np.asarray(block_ids)
+        if ids.ndim != 1 or (ids.size and ids.dtype.kind not in 'iu'):
+            raise ValueError("block_ids must be a one-dimensional sequence of integers")
+        limit = self._n_blocks + int(self._tails is not None)
+        if np.any(ids < 0) or np.any(ids >= limit) or len(np.unique(ids)) != len(ids):
+            raise ValueError("block_ids must be distinct and within the store")
+        width = positive_int(blocks_per_read, 'blocks_per_read', 1)
+        if not len(ids):
+            return
+        # Keep the validated order stable while the caller consumes blocks.
+        ids = ids.astype(np.int64)
+        full = ids[ids < self._n_blocks]
+        width = min(width, len(full))
+        output = canonical_choice(output, OUTPUTS, "output")
+        with closing(BlockReader(self, width * self.cell_block, output)) as reader:
+            if len(full):
+                # Producers need sorted, equal-width rows. Fill a short last
+                # request from the start of the schedule and ignore those extras.
+                rows = (len(full) + width - 1) // width
+                requests = np.resize(full, (rows, width))
+                requests.sort(axis=1)
+                producer = reader.start(requests)
+            position = 0
+            for block in ids:
+                if block == self._n_blocks:
+                    yield reader.batch(self._tails.clone())
+                    continue
+                row, offset = divmod(position, width)
+                if offset == 0:
+                    # Copy the producer buffer once. Its disjoint block views survive reuse.
+                    batch = reader.joined(next(producer)).clone()
+                start = np.searchsorted(requests[row], block) * self.cell_block
+                yield reader.batch(batch[start:start + self.cell_block])
+                position += 1
 
     def _split_stores(self, matrices, cov):
         """Separate full physical blocks from cached tails."""
