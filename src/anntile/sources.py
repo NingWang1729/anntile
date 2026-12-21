@@ -28,7 +28,11 @@ def source_matrix(adata):
     if adata.isbacked and adata.is_view:
         # AnnData resolves view indices against the original object. It has no public
         # accessor for these selectors, so keep the dependency on its internals here.
-        return adata._adata_ref.X, adata._oidx, adata._vidx
+        # AnnData 0.13 wraps array selectors in IndexManager. Use its NumPy
+        # conversion for both axes, keeping slices lazy even for large inputs.
+        cells, genes = (idx if isinstance(idx, slice) else np.asarray(idx)
+                        for idx in (adata._oidx, adata._vidx))
+        return adata._adata_ref.X, cells, genes
     return adata.X, slice(None), slice(None)
 
 def validate_x(adata):
