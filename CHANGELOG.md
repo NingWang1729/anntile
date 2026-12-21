@@ -6,3 +6,4 @@ and versions follow [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 - Define the tiled count format and count codecs.
+- Write AnnData counts, open compressed stores, and select cells and genes in source order.
