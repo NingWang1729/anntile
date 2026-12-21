@@ -6,7 +6,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "anntile"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Tiled storage of an AnnData's raw counts, for fast reads of any cells and genes"
 readme = "README.md"
 requires-python = ">=3.11"

@@ -76,6 +76,9 @@ def test_a_seed_without_a_shuffle_warns(tmp_path, cell_order):
 def test_the_default_shuffle_does_not_warn(tmp_path):
     with warnings.catch_warnings():
         warnings.simplefilter('error')
+        # AnnData 0.12 announces its future metadata layout even on a valid write.
+        warnings.filterwarnings('ignore', r'^zarr v3 autosharding will be the default in the next minor release\.$',
+                                UserWarning)
         anntile.write(source_adata(), tmp_path / 's', seed=2, **TILES)
 
 @pytest.mark.parametrize('bad', [dict(cell_order='random'), dict(cell_order=np.arange(N_CELLS - 1)),
