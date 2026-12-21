@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.1.1] - 2026-12-21
 
 - Preserve observation graphs in `.obsp` through writing, opening, slicing, and conversion to AnnData.
   Graphs use host memory in every mode. Store format 1.1 adds an optional group that older readers ignore.
