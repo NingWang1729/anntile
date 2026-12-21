@@ -2,9 +2,8 @@
 # anntile: tiled storage of AnnData counts. Copyright (C) 2026 Ning Wang. Licensed under the GNU Lesser General Public
 # License, version 3 or (at your option) any later version; see LICENSE.
 #
-# Run the unit tests in the active Python environment. Install this tree first, not in editable mode, so that the
-# native library is rebuilt from its sources: uv pip install '.[test]'. The tests stop at once if the installed library
-# was built from other sources. ANNTILE_NATIVE=OFF tests a pure-Python install (built with the same setting).
+# Install this checkout with uv pip install '.[test]' before running the tests.
+# The active environment supplies the package that pytest imports.
 #
 # Usage: bash tests/run_tests.sh [extra pytest arguments]
 set -euo pipefail

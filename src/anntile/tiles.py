@@ -1,6 +1,10 @@
 """
 Encode rows of counts into csc tiles, and decode tiles back into entries.
 
+These internal kernels rely on validated inputs. The writer limits cell blocks to 255 cells.
+For decoding, the caller supplies tile positions and gene counts that fit both streams,
+one column mapping per stored gene, and one row offset per fetched cell block.
+
 A store cuts its (cells x genes) matrix into tiles of C cells by G genes, laid end to end cell-block-major in two
 streams: the local cell index of every entry (uint8) and its count (uint16). Inside a tile, entries are sorted by gene,
 then by cell. The per-gene entry counts of each cell block, nnz[cell block, gene] (uint8, at most C <= 255 per gene),

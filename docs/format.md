@@ -2,8 +2,7 @@
 
 An AnnTile store holds one AnnData's raw count matrix X as tiles of a few cells by many genes, so that a read of
 some cells and some genes touches only the tiles that hold them. It is a Zarr v3 group, by convention in a directory
-named `*.anntile`. This page is the format's specification: anntile writes exactly this, and readers outside the
-package, such as native data loaders, may rely on it.
+named `*.anntile`. Writers must follow this specification so readers can locate and decode chunks directly.
 
 ## Layout
 
@@ -33,7 +32,7 @@ variable genes, by rank) first, so that the top n genes are always the first n s
 | Key | Meaning |
 |---|---|
 | `format_version` | `[major, minor]`, here `[1, 0]`. A reader reads every minor version of its major version; a newer minor version only adds entries that older readers ignore. |
-| `shape` | `[cells, genes]` of X. |
+| `shape` | `[cells, genes]` of X, both positive integers. |
 | `encoding`, `align`, `compressor` | `"csc"`, `"block"`, and `"zstd3"`: the tile layout below, the only one in format version 1. |
 | `cell_block` | C, the cells of a tile (1 to 255). |
 | `gene_block` | G, the genes of a tile. |
@@ -83,7 +82,7 @@ The padding follows the block's last tile; that tile's own length is the sum of 
 
 Every array has fill value 0. A chunk that holds only zeros may be missing: its shard index entry is then
 (2^64 - 1, 2^64 - 1), and a shard file that holds no chunks may be missing altogether. The shards of the streams
-hold a fixed number of chunks, given by the array's `zarr.json` (anntile writes 8,192 by default); they are not
+hold a fixed number of chunks, given by the array's `zarr.json`; they are not
 aligned with the cell shards of `X/nnz`. `X/tile_offsets`, obs, var, uns, obsm, and varm use Zarr's and anndata's
 default codecs and are meant to be read through a Zarr library; only the three sharded arrays have a pinned byte
 layout.

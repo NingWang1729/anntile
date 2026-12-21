@@ -81,20 +81,20 @@ def validate_format(group):
     """
     if ATTRS_KEY not in group.attrs:
         raise ValueError(f"{group.store} is not an AnnTile store (its root has no '{ATTRS_KEY}' attribute); "
-                         "write one with anntile.write(adata, path)")
+                         "create a store from the source data")
     attrs = group.attrs[ATTRS_KEY]
     if not isinstance(attrs, dict):
         raise ValueError(f"the AnnTile store's '{ATTRS_KEY}' attribute is not a mapping: the store is damaged; "
-                         "write it again with anntile.write")
+                         "write it again from the source data")
     validate_version(attrs.get('format_version'))
     missing = [key for key in REQUIRED_ATTRS if key not in attrs]
     if missing:
         raise ValueError(f"the AnnTile store's description lacks {missing}: the store is incomplete or damaged; "
-                         "write it again with anntile.write")
+                         "write it again from the source data")
     layout = (attrs['encoding'], attrs['align'], attrs['compressor'])
     if layout != (ENCODING, ALIGN, COMPRESSOR):
         raise ValueError(f"the AnnTile store has tile layout {layout}, but format {FORMAT_VERSION[0]} stores "
-                         f"{(ENCODING, ALIGN, COMPRESSOR)}: the store is damaged; write it again with anntile.write")
+                         f"{(ENCODING, ALIGN, COMPRESSOR)}: the store is damaged; write it again from the source data")
     validate_described_tiles(attrs)
     validate_x_arrays(group, attrs)
 
@@ -104,23 +104,27 @@ def validate_version(version):
         version, list) else []
     if len(is_number) != 2 or not all(is_number):
         raise ValueError(f"the AnnTile store's format_version is {version!r}, not [major, minor]: the store is "
-                         "damaged; write it again with anntile.write")
+                         "damaged; write it again from the source data")
     if version[0] > FORMAT_VERSION[0]:
         raise ValueError(f"the AnnTile store has format version {version[0]}.{version[1]}, newer than the "
                          f"{FORMAT_VERSION[0]}.x this anntile reads: upgrade anntile (uv pip install -U anntile)")
     if version[0] < FORMAT_VERSION[0]:
         raise ValueError(f"the AnnTile store has format version {version[0]}.{version[1]}, older than the "
-                         f"{FORMAT_VERSION[0]}.x this anntile reads: write it again with this anntile")
+                         f"{FORMAT_VERSION[0]}.x this anntile reads: write it again from the source data")
 
 def validate_described_tiles(attrs):
     """Raise ValueError unless a store description's tile settings are ones the format allows."""
     cell_block, shard_cells = attrs['cell_block'], attrs['shard_cells']
-    sizes_are_valid = all(isinstance(attrs[key], int) and attrs[key] >= 1
+    shape = attrs['shape']
+    if not isinstance(shape, list) or len(shape) != 2 or any(type(n) is not int or n < 1 for n in shape):
+        raise ValueError(f"invalid shape {shape!r}: expected positive cell and gene counts. "
+                         "Write the store again from the source data.")
+    sizes_are_valid = all(type(attrs[key]) is int and attrs[key] >= 1
                           for key in ('cell_block', 'gene_block', 'shard_cells', 'chunk_entries'))
     if not sizes_are_valid or cell_block > MAX_CELL_BLOCK or shard_cells % cell_block:
         raise ValueError(f"the AnnTile store's tile settings are invalid (cell_block {cell_block}, gene_block "
                          f"{attrs['gene_block']}, shard_cells {shard_cells}, chunk_entries {attrs['chunk_entries']}): "
-                         "the store is damaged; write it again with anntile.write")
+                         "the store is damaged; write it again from the source data")
 
 def validate_x_arrays(group, attrs):
     """
@@ -134,6 +138,8 @@ def validate_x_arrays(group, attrs):
     n_gene_blocks = -(-n_genes // attrs['gene_block'])
     shapes = dict(nnz=(n_cell_blocks, n_genes), tile_offsets=(n_cell_blocks, n_gene_blocks + 1))
     chunks = dict(indices=(attrs['chunk_entries'],), data=(attrs['chunk_entries'],), nnz=(1, attrs['gene_block']))
+    nnz_shard = (attrs['shard_cells'] // attrs['cell_block'], n_gene_blocks * attrs['gene_block'])
+    stream_shape = None
     for name, dtype in X_ARRAY_DTYPES.items():
         array = group.get(f'X/{name}')
         if not isinstance(array, zarr.Array):
@@ -142,12 +148,27 @@ def validate_x_arrays(group, attrs):
             raise_damaged_array(name, f"of dtype {array.dtype}, not {dtype}")
         if name in shapes and array.shape != shapes[name]:
             raise_damaged_array(name, f"of shape {array.shape}, not {shapes[name]}")
+        if name == 'nnz' and array.shards != nnz_shard:
+            raise_damaged_array(name, f"sharded as {array.shards}, expected {nnz_shard}")
+        if name in ('indices', 'data'):
+            if array.ndim != 1 or array.shape[0] % attrs['chunk_entries']:
+                raise_damaged_array(name, "not a one-dimensional stream of whole chunks")
+            if stream_shape is not None and array.shape != stream_shape:
+                raise_damaged_array(name, "of a different length from the other stream")
+            stream_shape = array.shape
         if name in SHARDED_X_ARRAYS:
             validate_sharded_codecs(name, array, chunks[name])
 
 def validate_sharded_codecs(name, array, chunk_shape):
     """Raise ValueError unless a sharded X array has the inner chunks and codecs the format specifies."""
-    codecs = array.metadata.to_dict()['codecs']
+    # Direct readers use c/<shard> paths and interpret absent chunks as zeros.
+    meta = array.metadata.to_dict()
+    keys = meta.get('chunk_key_encoding', {})
+    if keys.get('name') != 'default' or keys.get('configuration', {}).get('separator') != '/':
+        raise_damaged_array(name, "missing the default slash-separated chunk keys")
+    if array.fill_value != 0:
+        raise_damaged_array(name, "configured with a nonzero fill value")
+    codecs = meta['codecs']
     if len(codecs) != 1 or codecs[0]['name'] != 'sharding_indexed':
         raise_damaged_array(name, f"not sharded as the format specifies (codecs {[c['name'] for c in codecs]})")
     conf = codecs[0]['configuration']
@@ -155,11 +176,12 @@ def validate_sharded_codecs(name, array, chunk_shape):
     layout = (conf.get('index_location', 'end'), tuple(c['name'] for c in conf.get('index_codecs', [])),
               tuple(c['name'] for c in inner), tuple(conf['chunk_shape']))
     expected = (SHARD_INDEX_LOCATION, SHARD_INDEX_CODECS, INNER_CODECS, chunk_shape)
-    is_big_endian = any(c.get('configuration', {}).get('endian') == 'big' for c in inner)
-    if layout != expected or is_big_endian:
+    if any(c.get('configuration', {}).get('endian') == 'big' for c in (*inner, *conf.get('index_codecs', []))):
+        raise_damaged_array(name, "encoded with big-endian data or index entries")
+    if layout != expected:
         raise_damaged_array(name, f"laid out as {layout}, not {expected}")
 
 def raise_damaged_array(name, problem):
     """Raise the ValueError for an X array that is not as the format specifies."""
     raise ValueError(f"the AnnTile store's X/{name} is {problem}: the store is incomplete or damaged; write it again "
-                     "with anntile.write")
+                     "from the source data")

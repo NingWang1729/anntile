@@ -18,6 +18,8 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 # Tests of the format check: a store this anntile reads passes; anything else raises a ValueError that names the fix
 
+import json
+
 import numpy as np
 import pytest
 import zarr
@@ -62,7 +64,7 @@ def test_a_newer_minor_version_passes(tmp_path):
     spec.validate_format(make_group(tmp_path / 's', description(format_version=[1, 7], added_later=True)))
 
 def test_a_group_without_the_description_is_not_a_store(tmp_path):
-    with pytest.raises(ValueError, match='anntile.write'):
+    with pytest.raises(ValueError, match='from the source'):
         spec.validate_format(make_group(tmp_path / 's', None))
 
 @pytest.mark.parametrize('version,fix', [([2, 0], r'upgrade anntile \(uv pip install -U anntile\)'),
@@ -106,7 +108,8 @@ def test_a_description_that_is_not_a_mapping_is_damaged(tmp_path):
     with pytest.raises(ValueError, match='write it again'):
         spec.validate_format(make_group(tmp_path / 's', 'csc'))
 
-@pytest.mark.parametrize('changes', [dict(cell_block=256), dict(cell_block=0), dict(shard_cells=6)], ids=str)
+@pytest.mark.parametrize('changes', [dict(cell_block=256), dict(cell_block=0),
+                                       dict(gene_block=True), dict(shard_cells=6)], ids=str)
 def test_impossible_tile_settings_are_damaged(tmp_path, changes):
     with pytest.raises(ValueError, match='tile settings'):
         spec.validate_format(make_group(tmp_path / 's', description(**changes)))
@@ -125,3 +128,41 @@ def test_unsharded_streams_are_refused(tmp_path):
     # Native readers parse shard files directly, so a stream without the sharding codec cannot be read
     with pytest.raises(ValueError, match='X/indices'):
         spec.validate_format(make_group(tmp_path / 's', description(), sharded=False))
+
+@pytest.mark.parametrize('shape', [None, [10], [True, 5], [10.0, 5], [10, 0], [10, 1.5]])
+def test_invalid_shape_names_the_field(tmp_path, shape):
+    with pytest.raises(ValueError, match='invalid shape'):
+        spec.validate_format(make_group(tmp_path / 's', description(shape=shape)))
+
+@pytest.mark.parametrize('name, change', [('indices', 'separator'), ('indices', 'encoding'),
+                                           ('data', 'index endian'),
+                                           ('nnz', 'shard shape'), ('data', 'fill value')])
+def test_layouts_incompatible_with_direct_reads_are_rejected(tmp_path, name, change):
+    path = tmp_path / 's'
+    make_group(path, description())
+    # Change only the on-disk metadata. Each variant is valid Zarr but breaks a direct reader assumption.
+    metadata = path / 'X' / name / 'zarr.json'
+    layout = json.loads(metadata.read_text())
+    if change == 'separator':
+        layout['chunk_key_encoding']['configuration']['separator'] = '.'
+    elif change == 'encoding':
+        layout['chunk_key_encoding'] = dict(name='v2', configuration=dict(separator='/'))
+    elif change == 'index endian':
+        layout['codecs'][0]['configuration']['index_codecs'][0]['configuration']['endian'] = 'big'
+    elif change == 'shard shape':
+        layout['chunk_grid']['configuration']['chunk_shape'] = [1, 6]
+    else:
+        layout['fill_value'] = 1
+    metadata.write_text(json.dumps(layout))
+    with pytest.raises(ValueError, match=f'X/{name}'):
+        spec.validate_format(zarr.open_group(path, mode='r'))
+
+@pytest.mark.parametrize('indices, data', [(48, 32), (47, 47)])
+def test_streams_must_have_equal_lengths_in_whole_chunks(tmp_path, indices, data):
+    path = tmp_path / 's'
+    make_group(path, description())
+    group = zarr.open_group(path, mode='a')
+    group['X/indices'].resize((indices,))
+    group['X/data'].resize((data,))
+    with pytest.raises(ValueError, match='stream'):
+        spec.validate_format(group)
