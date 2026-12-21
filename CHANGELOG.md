@@ -8,3 +8,4 @@ and versions follow [Semantic Versioning](https://semver.org/).
 - Define the tiled count format and count codecs.
 - Write AnnData counts, open compressed stores, and select cells and genes in source order.
 - Add native CPU and CUDA readers and GPU decoding backends.
+- Train on ordered or shuffled batches from one or more stores.

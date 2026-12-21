@@ -191,6 +191,12 @@ def test_masks_labels_and_empty_axes(tiles):
     with pytest.raises(IndexError):
         tiles[[False, True]]
 
+def test_loader_rejects_view_even_after_full_store(tiles):
+    pytest.importorskip('torch')
+    with pytest.raises(ValueError, match='view'):
+        anntile.AnnTileLoader([tiles, tiles[::-1]], n_genes=2, batch_size=16, mode='backed', device='cpu',
+                              backend='python')
+
 def test_materialization_preserves_view_order_and_repeats(tiles):
     cells, genes = [3, 1, 3, *range(12)], [4, 2, 4]
     view = tiles[cells, genes]
