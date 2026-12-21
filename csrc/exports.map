@@ -1,0 +1,5 @@
+/* Linker version script: the library exports its C interface (anntile_*) and nothing else */
+{
+  global: anntile_*;
+  local: *;
+};
