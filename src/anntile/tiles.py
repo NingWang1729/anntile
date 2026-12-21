@@ -29,6 +29,8 @@ from numba import njit
 
 def n_blocks(n, block):
     """Return how many blocks of size block cover n items (the last one may be partial)."""
+    # Python rounds // toward negative infinity. Negating before and after division rounds up
+    # without floating point, so 9 items in blocks of 4 need -(-9 // 4) = 3 blocks.
     return -(-n // block)
 
 def block_aligned_lengths(tile_nnz, chunk_entries):
@@ -44,7 +46,9 @@ def block_aligned_lengths(tile_nnz, chunk_entries):
 
 @njit(cache=True)
 def _gene_counts(indptr, indices, n_cell_blocks, cell_block, n_genes):
-    # counts[b, g]: entries of gene g among the cells of cell block b
+    # CSR stores one cell per row. Count its genes so the next pass can reserve a contiguous
+    # range for each gene in the block. Each cell contributes at most once per gene, so a
+    # block of at most 255 cells fits in uint8 even when every cell expresses the gene.
     counts = np.zeros((n_cell_blocks, n_genes), dtype=np.uint8)
     for cell in range(len(indptr) - 1):
         b = cell // cell_block
@@ -54,8 +58,8 @@ def _gene_counts(indptr, indices, n_cell_blocks, cell_block, n_genes):
 
 @njit(cache=True)
 def _fill_streams(indptr, indices, data, cell_block, gene_block, counts, tile_start, out_idx, out_data):
-    # cursor[b, g]: next free stream position of gene g in cell block b. Genes are laid out in order within each tile;
-    # cells are visited in order, so each gene's entries come in increasing cell order.
+    # Starting at each tile's offset, reserve one range per gene. For example, counts [2, 0, 3]
+    # at offset 10 give starting positions [10, 12, 12]. The empty gene takes no space.
     n_cell_blocks, n_genes = counts.shape
     cursor = np.empty((n_cell_blocks, n_genes), dtype=np.int64)
     for b in range(n_cell_blocks):
@@ -64,6 +68,8 @@ def _fill_streams(indptr, indices, data, cell_block, gene_block, counts, tile_st
             for g in range(g0, min(g0 + gene_block, n_genes)):
                 cursor[b, g] = pos
                 pos += counts[b, g]
+    # Each cursor now points to its gene's next free slot. Visiting CSR rows in order keeps
+    # the local cell indices sorted within each gene without a separate sort.
     for cell in range(len(indptr) - 1):
         b = cell // cell_block
         for k in range(indptr[cell], indptr[cell + 1]):
@@ -87,11 +93,13 @@ def encode_window(indptr, indices, data, n_genes, cell_block, gene_block, chunk_
     n_cell_blocks = n_blocks(len(indptr) - 1, cell_block)
     nnz = _gene_counts(indptr, indices, n_cell_blocks, cell_block, n_genes)
 
-    # A tile's entries are the sum of its genes' counts
+    # reduceat sums from each gene block start up to the next, including a short final block.
+    # A tile can contain more than 255 entries even though each gene's count fits in uint8.
     tile_nnz = np.add.reduceat(nnz.astype(np.int64), np.arange(0, n_genes, gene_block), axis=1)
     tile_lengths = block_aligned_lengths(tile_nnz, chunk_entries)
 
-    # Each tile's start in the window's streams; padding positions stay zero
+    # Flatten in storage order. The cumulative sums are tile ends, so prepend zero and
+    # drop the final end to get tile starts. The next cell block starts after any padding.
     tile_start = np.concatenate([[0], np.cumsum(tile_lengths.ravel())[:-1]]).reshape(tile_lengths.shape)
     total = int(tile_lengths.sum())
     stream_idx = np.zeros(total, dtype=np.uint8)
@@ -114,25 +122,31 @@ def _count_selected(nnz_rows, tile_pos, colmap, gene_block):
                     total += nnz_rows[i, g]
     return total
 
-# Write the selected entries of the fetched tiles into rows, cols, and values, in the order _count_selected counts them
 @njit(cache=True, nogil=True)
 def _fill_selected(nnz_rows, idx, dat, tile_pos, colmap, row_off, gene_block, rows, cols, values):
     n_genes = nnz_rows.shape[1]
+    # p tracks the input position in both fetched streams. n tracks the next output entry
+    # across all tiles. Only selected genes advance n.
     n = 0
     for i in range(tile_pos.shape[0]):
         for j in range(tile_pos.shape[1]):
             p = tile_pos[i, j]
+            # A negative offset marks a tile the reader skipped entirely.
             if p < 0:
                 continue
             for g in range(j * gene_block, min((j + 1) * gene_block, n_genes)):
                 count = nnz_rows[i, g]
                 c = colmap[g]
                 if c >= 0:
+                    # idx holds cell numbers within this block. Add its output row offset
+                    # and use colmap to place the gene in its assigned output column.
                     for t in range(p, p + count):
                         rows[n] = row_off[i] + idx[t]
                         cols[n] = c
                         values[n] = dat[t]
                         n += 1
+                # Even an unselected gene occupies space in a fetched tile. Advance past
+                # its entries so the next gene reads its own cells and counts.
                 p += count
 
 def decode_entries(nnz_rows, idx, dat, tile_pos, colmap, row_off, gene_block):
@@ -146,6 +160,8 @@ def decode_entries(nnz_rows, idx, dat, tile_pos, colmap, row_off, gene_block):
     :param row_off: row_off[i] is the output row of the i-th fetched block's first cell.
     :returns: int64 rows, int32 columns, and uint16 counts, one per entry.
     """
+    # Count from metadata first so _fill_selected can fill exactly sized arrays in a
+    # single pass over the entry streams. Both passes must skip the same tiles and genes.
     total = _count_selected(nnz_rows, tile_pos, colmap, gene_block)
     rows = np.empty(total, dtype=np.int64)
     cols = np.empty(total, dtype=np.int32)
