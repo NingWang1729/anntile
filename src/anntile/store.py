@@ -28,11 +28,11 @@ import zarr.errors
 
 from anntile import spec
 from anntile.matrix import TiledMatrix, checked_positions
-from anntile.order import rows_of, selector_array
+from anntile.order import rows_of, select_obsp, selector_array
 from anntile.shards import check_zstandard
 
 # Elements read into memory at open, besides obs and var; each is missing from stores of AnnDatas without it
-OPTIONAL_ELEMENTS = ('uns', 'obsm', 'varm')
+OPTIONAL_ELEMENTS = ('uns', 'obsm', 'obsp', 'varm')
 
 # Cap each intermediate rectangle at 256 × 256 entries (128 KiB of uint16 values before sparse indexing).
 PAIRS_PER_READ = 256
@@ -218,6 +218,7 @@ class AnnTile:
         # map too, so results computed in physical order can return to source rows.
         self.obs, self.obsm, cells, self._source_rows = _logical_axis(
             ad.io.read_elem(root['obs']), elements['obsm'], matrix.shape[0])
+        self.obsp = select_obsp(elements['obsp'], cells)
         self.var, self.varm, genes, _ = _logical_axis(
             ad.io.read_elem(root['var']), elements['varm'], matrix.shape[1])
         self.X = _SelectedMatrix(matrix, cells, genes)
@@ -320,6 +321,7 @@ class AnnTile:
             view._cell_view = True
             view.obs = self.obs.iloc[cells].copy()
             view.obsm = {k: rows_of(v, cells) for k, v in self.obsm.items()}
+            view.obsp = select_obsp(self.obsp, cells)
         if genes is not None:
             view.var = self.var.iloc[genes].copy()
             view.varm = {k: rows_of(v, genes) for k, v in self.varm.items()}
@@ -351,4 +353,5 @@ class AnnTile:
     def to_anndata(self):
         """Return an in-memory AnnData with the selected cells and genes in order, including repeats."""
         return ad.AnnData(X=self.X.read(), obs=self.obs.copy(), var=self.var.copy(), uns=copy.deepcopy(self.uns),
-                          obsm=copy.deepcopy(self.obsm), varm=copy.deepcopy(self.varm))
+                          obsm=copy.deepcopy(self.obsm), obsp=copy.deepcopy(self.obsp),
+                          varm=copy.deepcopy(self.varm))

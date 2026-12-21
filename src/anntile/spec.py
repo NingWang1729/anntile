@@ -25,7 +25,7 @@ import zarr
 
 # (major, minor). A reader reads every minor version of its major version: a minor version only adds optional
 # entries, which older readers ignore. A new major version changes what existing entries mean.
-FORMAT_VERSION = (1, 0)
+FORMAT_VERSION = (1, 1)
 
 # The root group's attribute that holds the store's description (store_attrs)
 ATTRS_KEY = 'anntile'

@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+- Preserve observation graphs in `.obsp` through writing, opening, slicing, and conversion to AnnData.
+  Graphs use host memory in every mode. Store format 1.1 adds an optional group that older readers ignore.
+
 ## [0.1.0] - 2026-12-21
 
 First public release of AnnTile, a compressed store for single-cell raw counts.

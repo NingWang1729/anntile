@@ -31,7 +31,7 @@ import zarr
 from zarr.codecs import BytesCodec, ZstdCodec
 
 from anntile import spec, tiles
-from anntile.order import canonical_cell_order, canonical_gene_order, rows_of
+from anntile.order import canonical_cell_order, canonical_gene_order, rows_of, select_obsp
 from anntile.shuffle import (FileBuckets, MemoryBuckets, bucket_bounds, memory_bytes, shuffled_windows,
                              source_cell_entries)
 from anntile.sources import source_matrix, stored_windows, validate_x
@@ -39,13 +39,13 @@ from anntile.sources import source_matrix, stored_windows, validate_x
 PARTIAL_SUFFIX = '.partial'  # A store is written under path + PARTIAL_SUFFIX and renamed to path when complete
 
 # AnnData elements a store does not hold (raw X only, with per-cell and per-gene annotations)
-DROPPED_ELEMENTS = ('layers', 'raw', 'obsp', 'varp')
+DROPPED_ELEMENTS = ('layers', 'raw', 'varp')
 
 def write(adata, path, *, gene_order=None, cell_order='shuffle', seed=None, covariates=None, cell_block=32,
           gene_block=1024, shard_cells=16384, chunk_entries=8192, stream_shard_chunks=8192, max_memory=None,
           temp_dir=None):
     """
-    Write an AnnData's raw counts X, with obs, var, uns, obsm, and varm, as an AnnTile store at path.
+    Write an AnnData's raw counts X, with obs, var, uns, obsm, obsp, and varm, as an AnnTile store at path.
 
     Backed views read up to shard_cells rows across all source genes before selecting columns in memory.
     Shuffling a backed CSR view makes an extra windowed pass to count the selected entries per cell.
@@ -107,7 +107,7 @@ def write(adata, path, *, gene_order=None, cell_order='shuffle', seed=None, cova
     partial = path + PARTIAL_SUFFIX
     root = zarr.open_group(partial, mode='w-', zarr_format=3)
     try:
-        write_annotations(root, adata, stored_cells, stored_genes)
+        write_annotations(root, adata, stored_cells, stored_genes, is_file_order)
         with stored_window_source(adata, stored_cells, is_file_order, shard_cells, bounds,
                                   temp_dir or partial) as windows:
             nnz = write_x(root, windows, adata.shape, stored_genes, cell_block, gene_block, shard_cells,
@@ -229,7 +229,7 @@ def warn_about_dropped_elements(adata):
     """Warn, listing them, about the AnnData's elements a store does not hold."""
     dropped = [name for name in DROPPED_ELEMENTS if has_element(adata, name)]
     if dropped:
-        warnings.warn(f"the store holds X, obs, var, uns, obsm, and varm; these elements are not stored: "
+        warnings.warn(f"the store holds X, obs, var, uns, obsm, obsp, and varm; these elements are not stored: "
                       f"{', '.join(dropped)}", stacklevel=3)
 
 def has_element(adata, name):
@@ -241,8 +241,8 @@ def has_element(adata, name):
     # anndata 0.13 lists X itself under layers, with the key None
     return any(key is not None for key in element.keys())
 
-def write_annotations(root, adata, stored_cells, stored_genes):
-    """Write obs, var, uns, obsm, and varm in stored order, each of obs and var with its position column."""
+def write_annotations(root, adata, stored_cells, stored_genes, is_file_order):
+    """Write obs, var, uns, obsm, obsp, and varm in stored order, each of obs and var with its position column."""
     obs = adata.obs.iloc[stored_cells].copy()
     obs[spec.POSITION_COLUMN] = stored_cells
     var = adata.var.iloc[stored_genes].copy()
@@ -251,6 +251,10 @@ def write_annotations(root, adata, stored_cells, stored_genes):
     ad.io.write_elem(root, 'var', var)
     ad.io.write_elem(root, 'uns', dict(adata.uns))
     ad.io.write_elem(root, 'obsm', {key: rows_of(value, stored_cells) for key, value in adata.obsm.items()})
+    if adata.obsp:
+        # File order already matches both graph axes. Avoid copying every edge.
+        graphs = dict(adata.obsp) if is_file_order else select_obsp(adata.obsp, stored_cells)
+        ad.io.write_elem(root, 'obsp', graphs)
     ad.io.write_elem(root, 'varm', {key: rows_of(value, stored_genes) for key, value in adata.varm.items()})
 
 def write_x(root, windows, shape, stored_genes, cell_block, gene_block, shard_cells, chunk_entries,

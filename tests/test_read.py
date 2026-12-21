@@ -353,3 +353,29 @@ def test_separated_genes_fetch_each_stream_chunk_once(tmp_path, monkeypatch, chu
     for name in ('indices', 'data'):
         chunks = seen[os.fspath(path / 'X' / name)]
         assert len(chunks) == len(set(chunks))
+
+def test_obsp_follows_cell_views(tiles, monkeypatch):
+    tiles = anntile.open(tiles.path, mode='backed')
+    assert not tiles.obsp
+    graph = np.arange(N_CELLS ** 2).reshape(N_CELLS, N_CELLS)
+    tiles.obsp['scores'] = graph
+    tiles.obsp['edges'] = sp.csr_matrix(graph)
+    with monkeypatch.context() as guard:
+        guard.setattr(type(tiles.X), 'read', lambda *args: pytest.fail('slicing read counts'))
+        assert tiles[:, :2].obsp is tiles.obsp
+        view = tiles[[8, 1, 2]][[0, 2, 0]]
+        assert view[:0].obsp['edges'].shape == (0, 0)
+    expected = graph[np.ix_([8, 2, 8], [8, 2, 8])]
+    np.testing.assert_array_equal(view.obsp['scores'], expected)
+    assert sp.issparse(view.obsp['edges'])
+    result = view.to_anndata()
+    np.testing.assert_array_equal(result.obsp['edges'].toarray(), expected)
+    result.obsp['scores'][0, 0] = -1
+    np.testing.assert_array_equal(view.obsp['scores'], expected)
+
+def test_cell_views_do_not_share_empty_obsp(tiles):
+    view = tiles[:2]
+    view.obsp['small'] = np.eye(2)
+    assert not tiles.obsp
+    tiles.obsp['full'] = np.eye(tiles.n_obs)
+    assert 'full' not in view.obsp
