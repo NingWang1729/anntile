@@ -22,3 +22,15 @@ from anntile.store import AnnTile, open
 from anntile.writer import write
 
 __version__ = version("anntile")
+
+def __getattr__(name):
+    # Import torch only when a training class is requested.
+    if name in ('AnnTileDataset', 'AnnTileLoader'):
+        from anntile import loader
+
+        return getattr(loader, name)
+    raise AttributeError(f"module 'anntile' has no attribute {name!r}")
+
+def __dir__():
+    # dir(anntile) and tab completion list the lazy exports too
+    return sorted(list(globals()) + ['AnnTileDataset', 'AnnTileLoader'])

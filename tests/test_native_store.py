@@ -256,3 +256,24 @@ def test_the_library_exports_only_its_c_interface(library):
     output = library_tool_output('nm', '-D', '--defined-only', library=library)
     names = [line.split()[-1] for line in output.splitlines() if line]
     assert names and all(name.startswith('anntile_') for name in names), names
+
+@pytest.mark.parametrize('mode', ['cpu', 'backed'])
+@pytest.mark.parametrize('chunk_entries', [64, 512])
+def test_native_panel_skips_interior_blocks(tmp_path, mode, chunk_entries):
+    """The middle tile occupies two separate chunks or shares one chunk with both neighbors."""
+    pytest.importorskip('torch')
+    path = tmp_path / 'panel'
+    data = source_adata()[:8].copy()
+    counts = np.arange(1, 8 * 37 + 1).reshape(8, 37)
+    data.X = sp.csr_matrix(counts)
+    anntile.write(data, path, **(SMALL | dict(chunk_entries=chunk_entries)))
+    matrix = anntile.open(path, mode='backed').X._matrix
+    # Each of the first two tiles has 8 * 16 entries. The last has 8 * 5.
+    stream = [(0,), (1,), (4,)] if chunk_entries == 64 else [(0,)]
+    expected = stored_bytes(matrix, 'nnz', [(0, 0), (0, 2)])
+    expected += sum(stored_bytes(matrix, name, stream) for name in ('indices', 'data'))
+    with anntile.AnnTileLoader(path, genes=[36, 0], batch_size=8, mode=mode, device='cpu', backend='native') as loader:
+        x, _ = next(iter(loader))
+        np.testing.assert_array_equal(x.numpy(), counts[:, [36, 0]])
+        actual = loader._memory_bytes()['data'] if mode == 'cpu' else loader._stats()['bytes_read']
+        assert actual == expected

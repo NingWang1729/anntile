@@ -277,3 +277,27 @@ def test_held_panel_with_unused_middle_tile(tmp_path):
         np.testing.assert_array_equal(tiles.nnz[b].cpu().numpy(), np.diff(expected.indptr))
         np.testing.assert_array_equal(idx[b, :n].cpu().numpy(), expected.indices)
         np.testing.assert_array_equal(data[b].cpu().numpy().view(np.uint16)[:n], expected.data)
+
+@pytest.mark.parametrize('panel', [False, True])
+def test_load_rejects_invalid_local_cell(tmp_path, panel):
+    matrix = write_small(tmp_path / "s")
+    indices = zarr.open_array(tmp_path / "s" / 'X' / 'indices', mode='r+')
+    indices[:int(matrix.tile_offsets[0, -1])] = SMALL['cell_block']
+    genes = list(range(36, -1, -1)) if panel else None
+    with anntile.AnnTileLoader(tmp_path / 's', batch_size=SMALL["cell_block"], device='cpu', mode='backed',
+                               backend='native', genes=genes) as loader:
+        with pytest.raises(ValueError, match='local cell index'):
+            list(loader)
+    matrix = anntile.open(tmp_path / "s").X._matrix
+    columns = np.arange(36, -1, -1, dtype=np.int64) if panel else None
+    store = NativeStore(matrix, matrix.n_cell_blocks, matrix.n_gene_blocks, threads=2,
+                        lib=_native.gpu_library(), columns=columns)
+    try:
+        tiles = GpuTiles([store], 37, 'cuda', threads=2)
+        try:
+            with pytest.raises(ValueError, match='local cell index'):
+                tiles.load()
+        finally:
+            tiles.close()
+    finally:
+        store.close()
