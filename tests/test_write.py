@@ -213,6 +213,9 @@ def test_elements_that_are_not_stored_warn(tmp_path):
 def test_an_anndata_with_only_stored_elements_writes_without_warnings(tmp_path):
     with warnings.catch_warnings():
         warnings.simplefilter('error')
+        # AnnData 0.12 announces its future metadata layout even on a valid write.
+        warnings.filterwarnings('ignore', r'^zarr v3 autosharding will be the default in the next minor release\.$',
+                                UserWarning)
         anntile.write(source_adata(), tmp_path / 's', **SMALL)
 
 def test_per_gene_counts_and_tile_offsets_follow_the_source(tmp_path):
