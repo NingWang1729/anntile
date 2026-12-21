@@ -1,0 +1,59 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "anntile"
+version = "0.1.0.dev0"
+description = "Tiled storage of an AnnData's raw counts, for fast reads of any cells and genes"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "LGPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{name = "Ning Wang"}]
+dependencies = [
+    # anndata 0.12 writes obs and var into zarr v3 groups
+    "anndata>=0.12",
+    "numba>=0.59",
+    "numcodecs>=0.15",
+    "numpy>=1.26",
+    "pandas>=2.1",
+    "scipy>=1.11",
+    # zarr 3 writes the v3 sharding codec the store's X arrays use
+    "zarr>=3.1",
+    # zstandard decompresses a read's chunks outside the GIL; 0.23 is the first release with wheels for every
+    # supported Python
+    "zstandard>=0.23",
+]
+keywords = ["single-cell", "anndata", "zarr", "tiles", "out-of-core"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
+
+[project.urls]
+Homepage = "https://github.com/NingWang1729/anntile"
+Repository = "https://github.com/NingWang1729/anntile"
+Issues = "https://github.com/NingWang1729/anntile/issues"
+
+[project.optional-dependencies]
+# AnnTileLoader: torch (one floor per platform: CUDA torch for aarch64 starts at 2.6), nvCOMP for GPU mode on Linux,
+# and setuptools, which Triton (in torch) imports on Python 3.12 and later
+torch = [
+    "torch>=2.6; sys_platform == 'linux' and platform_machine == 'aarch64'",
+    "torch>=2.3; sys_platform != 'linux' or platform_machine != 'aarch64'",
+    "nvidia-libnvcomp-cu12>=6.1,<7; sys_platform == 'linux'",
+    "nvidia-nvcomp-cu12>=6.1,<7; sys_platform == 'linux'",
+    "setuptools; python_version >= '3.12'",
+]
+# h5py writes the backed .h5ad files some tests read; packaging evaluates the extras' markers
+test = ["pytest", "h5py", "packaging"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

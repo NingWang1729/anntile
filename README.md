@@ -1,8 +1,6 @@
 # anntile
 
-Tiled storage of an AnnData's raw count matrix, for fast reads of any cells and genes and for training on data that
-does not fit in memory.
+See the [storage format](docs/format.md) for the layout of tiled counts and annotations.
 
-anntile is free software, licensed under the GNU Lesser General Public License, version 3 or (at your option) any
-later version (LGPL-3.0-or-later). The LGPL builds on the GNU General Public License, version 3; [LICENSE](LICENSE)
-holds both texts.
+This revision defines the storage layout and internal codecs. It does not yet include
+the public writer or reader. Use the format specification to prepare compatible stores.
