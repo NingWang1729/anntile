@@ -2,11 +2,12 @@
 Shuffle the cells of a backed AnnData's X out of core, in two passes.
 
 A store's cells are written in windows of shard_cells stored cells, but a shuffled window's cells are scattered over
-the whole source file, and reading them one by one from an .h5ad is very slow. So the shuffle reads X once, in file
-order, and sends each cell's counts to the bucket of its stored position: buckets are consecutive ranges of output
+the whole source file, and reading them one by one from an .h5ad is very slow. After sizing the buckets, the shuffle reads X in
+input order and sends each cell's counts to the bucket of its stored position: buckets are consecutive ranges of output
 windows, sized so that one bucket fits in max_memory. Then it takes the buckets one at a time, sorts the bucket's
 cells by stored position, and yields its windows in stored order. With one bucket, everything stays in memory;
 otherwise buckets are zstd-compressed files in a temporary directory, each deleted once read.
+A backed view needs an extra pass over its rows to size the buckets for just the selected genes.
 
 anntile: tiled storage of AnnData counts
 Copyright (C) 2026 Ning Wang
@@ -35,8 +36,7 @@ import numpy as np
 import scipy.sparse as sp
 
 from anntile import tiles
-from anntile.counts import canonical_counts
-from anntile.sources import row_readable
+from anntile.sources import stored_windows
 
 DEFAULT_MAX_MEMORY = 8 * 10 ** 9  # Bytes: '8GB'
 
@@ -80,8 +80,16 @@ def bucket_bytes_per_entry(n_genes):
     # Gene index and count in the decompressed frames and again concatenated, plus scipy's int32 gene indices
     return 2 * (gene_index_dtype(n_genes).itemsize + 2) + 4
 
-def source_cell_entries(adata):
-    """Return the stored entries of each cell of a backed CSR X, from its indptr alone."""
+def source_cell_entries(adata, shard_cells):
+    """Count entries per input cell to budget the shuffle buckets."""
+    if adata.is_view:
+        # The parent indptr includes genes outside the view. Count the selected
+        # entries in a bounded first pass so the budget reflects the actual rows.
+        entries = np.empty(adata.n_obs, dtype=np.int64)
+        for start, counts in stored_windows(adata, shard_cells):
+            entries[start:start + counts.shape[0]] = np.diff(counts.indptr)
+        return entries
+
     # anndata's backed sparse datasets keep their HDF5 or zarr group, whose indptr is small enough to read whole
     indptr = adata.X.group['indptr'][:]
     return np.diff(indptr.astype(np.int64))
@@ -140,11 +148,8 @@ def fill_buckets(adata, stored_cells, shard_cells, bounds, buckets):
     stored_of_source = np.empty(len(stored_cells), dtype=np.int64)
     stored_of_source[stored_cells] = np.arange(len(stored_cells))
     bucket_of_window = np.repeat(np.arange(len(bounds) - 1), np.diff(bounds))
-    X = row_readable(adata)
-    for start in range(0, adata.n_obs, shard_cells):
-        stop = min(start + shard_cells, adata.n_obs)
-        counts = canonical_counts(X[start:stop], adata.obs_names[start:stop])
-        stored = stored_of_source[start:stop]
+    for start, counts in stored_windows(adata, shard_cells):
+        stored = stored_of_source[start:start + counts.shape[0]]
         bucket_of_cell = bucket_of_window[stored // shard_cells]
         for bucket in np.unique(bucket_of_cell):
             cells = np.flatnonzero(bucket_of_cell == bucket)

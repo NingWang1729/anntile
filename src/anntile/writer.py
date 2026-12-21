@@ -34,7 +34,7 @@ from anntile import spec, tiles
 from anntile.order import canonical_cell_order, canonical_gene_order, rows_of
 from anntile.shuffle import (FileBuckets, MemoryBuckets, bucket_bounds, memory_bytes, shuffled_windows,
                              source_cell_entries)
-from anntile.sources import stored_windows, validate_x
+from anntile.sources import source_matrix, stored_windows, validate_x
 
 PARTIAL_SUFFIX = '.partial'  # A store is written under path + PARTIAL_SUFFIX and renamed to path when complete
 
@@ -47,7 +47,8 @@ def write(adata, path, *, gene_order=None, cell_order='shuffle', seed=None, cova
     """
     Write an AnnData's raw counts X, with obs, var, uns, obsm, and varm, as an AnnTile store at path.
 
-    X is read in pieces of shard_cells rows, so a backed AnnData (read_h5ad(..., backed='r')) is never loaded whole.
+    Backed views read up to shard_cells rows across all source genes before selecting columns in memory.
+    Shuffling a backed CSR view makes an extra windowed pass to count the selected entries per cell.
     Every argument is checked before X is read. The store is written under path + '.partial' and renamed to path
     once complete, so path holds either nothing or a whole store; a failed write removes its partial directory.
 
@@ -59,7 +60,7 @@ def write(adata, path, *, gene_order=None, cell_order='shuffle', seed=None, cova
         file order.
     :param cell_order: 'shuffle' (default) stores cells in a random order drawn from seed, so any cell block is a
         random sample of cells, as training batches need; 'file' keeps the AnnData's order; or a permutation of all
-        cell positions. A backed AnnData with CSR X is shuffled out of core: X is read once, in file order, into
+        cell positions. A backed AnnData with CSR X is shuffled out of core: X is read in input order into
         buckets of cells sorted by stored position. A backed AnnData with dense X is written in file order only.
     :param seed: the shuffle's seed (default 0, so the same AnnData always gives the same store).
     :param covariates: obs columns meant as training covariates (categorical or numeric), recorded in the store so
@@ -96,10 +97,10 @@ def write(adata, path, *, gene_order=None, cell_order='shuffle', seed=None, cova
     covariates = canonical_covariates(adata.obs, covariates)
     warn_about_dropped_elements(adata)
 
-    # Sizing the shuffle's buckets reads X's indptr, so it comes after every argument check
+    # Sizing the shuffle's buckets reads the source, so it comes after every argument check
     bounds = None
     if must_shuffle_out_of_core(adata, is_file_order):
-        bounds = bucket_bounds(source_cell_entries(adata), stored_cells, shard_cells, budget, adata.n_vars)
+        bounds = bucket_bounds(source_cell_entries(adata, shard_cells), stored_cells, shard_cells, budget, adata.n_vars)
     warn_if_shuffle_settings_are_unused(bounds, max_memory, temp_dir)
 
     # Opened outside the try: if another process created the partial directory meanwhile, it is not ours to remove
@@ -148,7 +149,7 @@ def validate_paths(path):
 
 def validate_cell_order_source(adata, is_file_order):
     """Raise NotImplementedError, naming the fix, if X must be stored in another order but is backed and dense."""
-    if adata.isbacked and not is_file_order and getattr(adata.X, 'format', None) != 'csr':
+    if adata.isbacked and not is_file_order and getattr(source_matrix(adata)[0], 'format', None) != 'csr':
         raise NotImplementedError("shuffling a backed AnnData with dense X is not available yet: pass "
                                   "cell_order='file', or load the AnnData into memory first")
 
@@ -181,7 +182,7 @@ def stored_window_source(adata, stored_cells, is_file_order, shard_cells, bounds
     removed on exit.
     """
     if bounds is None:
-        yield stored_windows(adata, stored_cells, is_file_order, shard_cells)
+        yield stored_windows(adata, shard_cells, None if is_file_order else stored_cells)
         return
     buckets = MemoryBuckets() if len(bounds) == 2 else FileBuckets(adata.n_vars, temp_dir)
     with buckets:

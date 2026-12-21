@@ -13,6 +13,11 @@ tiles = anntile.open('cells.anntile')
 counts = tiles[[0, 5, 9], :100].X.tocsr()  # A CSR matrix of uint16 counts
 ```
 
+For a backed AnnData view such as `adata[:, hvg_mask]`, the writer reads up to
+`shard_cells` rows at a time across all source genes, then selects genes in memory.
+Reduce `shard_cells` for wide inputs. Shuffling a backed CSR view makes one extra
+pass to count selected entries for the shuffle budget.
+
 The store can shuffle cells and pack selected genes first on disk. Opening the store
 restores the original AnnData order for both axes. An index maps reads to the compressed
 counts, so there is only one copy of the counts. No store conversion is needed.

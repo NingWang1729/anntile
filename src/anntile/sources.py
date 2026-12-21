@@ -23,13 +23,21 @@ import scipy.sparse as sp
 
 from anntile.counts import canonical_counts
 
+def source_matrix(adata):
+    """Return the unsliced matrix and its view selectors without evaluating a backed view's X."""
+    if adata.isbacked and adata.is_view:
+        # AnnData resolves view indices against the original object. It has no public
+        # accessor for these selectors, so keep the dependency on its internals here.
+        return adata._adata_ref.X, adata._oidx, adata._vidx
+    return adata.X, slice(None), slice(None)
+
 def validate_x(adata):
     """
     Raise ValueError, naming the fix, unless anntile can read X of this AnnData in pieces of rows.
 
     In memory, X may be dense or sparse; backed, X may be dense or CSR (CSC would be read whole for every piece).
     """
-    X = adata.X
+    X, _, _ = source_matrix(adata)
     if X is None:
         raise ValueError("the AnnData has no X: anntile stores X, the raw counts")
     if adata.n_obs == 0 or adata.n_vars == 0:
@@ -41,27 +49,34 @@ def validate_x(adata):
     if not (np.issubdtype(dtype, np.integer) or np.issubdtype(dtype, np.floating) or dtype == bool):
         raise ValueError(f"X has dtype {dtype}: anntile stores raw counts (integers, or floats holding whole numbers)")
 
-def row_readable(adata):
-    """
-    Return X in a form that reads a range of rows quickly.
+def stored_windows(adata, window, stored_cells=None):
+    """Read rows in input order for the shuffle pass, or directly in the requested storage order."""
+    X, cells, genes = source_matrix(adata)
+    backed_view = adata.isbacked and adata.is_view
+    if backed_view:
+        # Resolve masks and negative indices once, using only axis-sized metadata.
+        if isinstance(cells, slice):
+            cells = range(*cells.indices(X.shape[0]))
+        elif cells.dtype == bool:
+            cells = np.flatnonzero(cells)
+        else:
+            cells = np.where(cells < 0, cells + X.shape[0], cells)
+    elif not adata.isbacked and sp.issparse(X) and X.format != 'csr':
+        X = sp.csr_matrix(X)
 
-    An in-memory sparse X that is not CSR is converted to CSR once (a copy: its memory is used twice meanwhile).
-    """
-    X = adata.X
-    if not adata.isbacked and sp.issparse(X) and X.format != 'csr':
-        return sp.csr_matrix(X)
-    return X
-
-def stored_windows(adata, stored_cells, is_file_order, window):
-    """
-    Yield (first stored cell, canonical counts) for each window of `window` stored cells, in stored order.
-
-    In file order X is read in row ranges, in memory or backed. Any other order gathers each window's rows from an
-    in-memory X. Counts come back with source gene columns, checked as canonical_counts checks them.
-    """
-    X = row_readable(adata)
     for start in range(0, adata.n_obs, window):
         stop = min(start + window, adata.n_obs)
-        rows = stored_cells[start:stop]
-        piece = X[start:stop] if is_file_order else X[rows]
+        rows = slice(start, stop) if stored_cells is None else stored_cells[start:stop]
+        if backed_view:
+            # HDF5 needs increasing, unique row indices. Read all columns of just
+            # these rows first. Indexing a backed CSR by arbitrary genes can load
+            # the whole matrix. Restore repeated rows and view order in memory.
+            selected = cells[rows]
+            if isinstance(selected, range) and selected.step == 1:
+                piece = X[selected.start:selected.stop, :][:, genes]
+            else:
+                unique, restore = np.unique(selected, return_inverse=True)
+                piece = X[unique, :][:, genes][restore]
+        else:
+            piece = X[rows]
         yield start, canonical_counts(piece, adata.obs_names[rows])

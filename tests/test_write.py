@@ -324,3 +324,52 @@ def test_stream_flush_retains_only_unwritten_values(tmp_path, extra):
     stream.close()
     assert not stream.pending
     np.testing.assert_array_equal(stream.array[:], values)
+
+@pytest.mark.parametrize('dense, order', [(False, 'file'), (False, 'shuffle'), (True, 'file')])
+def test_backed_view_windows(tmp_path, monkeypatch, dense, order):
+    """A large selection must never become a single read, even for noncontiguous genes."""
+    source = source_adata()
+    if dense:
+        source.X = source.X.toarray()
+    disk = backed(source, tmp_path)
+    try:
+        rows = np.random.default_rng(42).permutation(N_CELLS)[:105]
+        rows[[1, 64]] = rows[0]
+        genes = [7, 2, 16, 0, 7]
+        view = disk[rows, genes]
+        expected = source[rows, genes]
+        matrix = disk.X
+        read = type(matrix).__getitem__
+        sizes = []
+
+        def check_window(self, key):
+            if not dense or self.name == '/X':
+                selection = key[0] if isinstance(key, tuple) else key
+                size = np.size(np.arange(N_CELLS)[selection])
+                assert size <= SMALL['shard_cells']
+                sizes.append(size)
+            return read(self, key)
+
+        monkeypatch.setattr(type(matrix), '__getitem__', check_window)
+        anntile.write(view, tmp_path / 's', **{**SMALL, 'cell_order': order})
+        assert sum(sizes) >= len(np.unique(rows))
+        result = anntile.open(tmp_path / 's').to_anndata()
+        np.testing.assert_array_equal(result.X.toarray(), expected.X if dense else expected.X.toarray())
+        assert result.obs_names.equals(expected.obs_names)
+        assert result.var_names.equals(expected.var_names)
+        np.testing.assert_array_equal(result.obsm['coords'], expected.obsm['coords'])
+        np.testing.assert_array_equal(result.varm['loadings'], expected.varm['loadings'])
+    finally:
+        disk.file.close()
+
+def test_backed_view_shuffle_budget(tmp_path):
+    """A bucket can hold 32 rows of one gene but would overflow if charged for the parent CSR."""
+    source = source_adata()
+    disk = backed(source, tmp_path)
+    try:
+        anntile.write(disk[3:119, :1], tmp_path / 's', max_memory=2300, seed=42,
+                      **{**SMALL, 'cell_order': 'shuffle'})
+        result = anntile.open(tmp_path / 's').to_anndata()
+        np.testing.assert_array_equal(result.X.toarray(), source.X[3:119, :1].toarray())
+    finally:
+        disk.file.close()
